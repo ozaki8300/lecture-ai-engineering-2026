@@ -5,13 +5,15 @@
 """
 
 import json
+import random
+from datetime import datetime, timezone
+from uuid import uuid4
 from functools import cache
 from pathlib import Path
 
-from app.config import api_error_message
-
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 MAX_RESULTS = 3
+LEARNING_LOG_DIR = Path(__file__).resolve().parent.parent / "learning_log"
 
 
 @cache
@@ -81,48 +83,28 @@ def get_lecture_summary(lecture: int) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def search_materials(query: str) -> str:
-    """第1〜3回の本講義資料を検索し、関連ページの本文・タイトル・ページ番号を返す。
+def make_quiz(lecture: int) -> str:
+    """確認問題や復習クイズを求められたら使う。指定の回の用語から1問と正解を返す。"""
+    terms = [entry for entry in load_glossary() if entry["lecture"] == lecture]
+    if not terms:
+        return f"第{lecture}回の用語は見つかりませんでした。別の回を指定してください。"
+    entry = random.choice(terms)
+    return json.dumps({"question": f"「{entry['term']}」の意味は？",
+                       "answer": entry["definition"]}, ensure_ascii=False)
 
-    queryに調べたい内容を指定する。
+
+def save_learning_log(topic: str, content: str) -> str:
+    """利用者が学習記録の保存を頼んだときに使う。承認後にlearning_log/へ新規保存する。
+
+    topic は学習テーマ、content は保存する本文。APIキーなどの秘密情報を含めないこと。
     """
-    from google.genai.errors import APIError
-    import sqlite3
-    from app.retrieval import search
-
-    try:
-        return json.dumps({"results": search(query)}, ensure_ascii=False)
-    except (ValueError, FileNotFoundError, sqlite3.Error) as e:
-        return json.dumps({"error": str(e), "results": []}, ensure_ascii=False)
-    except APIError as e:
-        return json.dumps({"error": api_error_message(e.code), "results": []}, ensure_ascii=False)
-
-
-def browse_tree(node_id: str | None = None) -> str:
-    """目次とページの先頭文を返す。ページIDを指定すると全文を返す。
-
-    最初はnode_idを省略する。続いて返されたIDを指定して目次をたどる。
-    """
-    from app.retrieval import browse_tree as browse
-
-    try:
-        return json.dumps(browse(node_id), ensure_ascii=False)
-    except (ValueError, OSError) as e:
-        return json.dumps({"error": str(e)}, ensure_ascii=False)
-
-
-def search_graph(query: str) -> str:
-    """資料を検索し、前後ページ・共通用語をたどって関連ページの本文と引用情報を返す。
-
-    queryに調べたい内容を指定する。
-    """
-    import sqlite3
-    from google.genai.errors import APIError
-    from app.retrieval import search_graph as search
-
-    try:
-        return json.dumps(search(query), ensure_ascii=False)
-    except (ValueError, OSError, sqlite3.Error) as e:
-        return json.dumps({"error": str(e)}, ensure_ascii=False)
-    except APIError as e:
-        return json.dumps({"error": api_error_message(e.code)}, ensure_ascii=False)
+    if not topic.strip() or not content.strip():
+        return "テーマと本文を空にせず指定してください。保存しませんでした。"
+    now = datetime.now(timezone.utc)
+    filename = f"{now:%Y%m%dT%H%M%S%fZ}_{uuid4().hex}.json"
+    record = {"created_at": now.isoformat(), "topic": topic, "content": content}
+    LEARNING_LOG_DIR.mkdir(parents=True, exist_ok=True)
+    with (LEARNING_LOG_DIR / filename).open("x", encoding="utf-8") as handle:
+        json.dump(record, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+    return f"学習記録を保存しました: learning_log/{filename}"
