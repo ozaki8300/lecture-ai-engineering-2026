@@ -32,9 +32,20 @@ BASELINE = ROOT / "data" / "eval" / "lec08_baseline.json"
 MLFLOW_DIR = ROOT / ".cache" / "mlflow"
 EXPERIMENT = "lec08-gate"
 
-# 回答の中の出典「第N回・PDF p.N」。N（回）を取り出す
-CITATION = re.compile(r"第\s*(\d+)\s*回\s*[・･、,]?\s*PDF\s*p\.?\s*\d+")
-CHECK_NAMES = {"citation": "出典", "searched": "検索", "no_search_error": "検索エラーなし", "expected_lecture": "根拠の回"}
+# 回答の中の出典「第N回・PDF p.N」。ページの列挙と範囲も取り出す。
+PAGE_REFERENCE = re.compile(r"(\d+)(?:\s*[-–—〜～]\s*(?:p\.?\s*)?(\d+))?")
+CITATION = re.compile(
+    r"第\s*(?P<lecture>\d+)\s*回\s*[・･、,]?\s*PDF\s*"
+    rf"(?P<pages>p\.?\s*{PAGE_REFERENCE.pattern}"
+    rf"(?:\s*[,、，]\s*(?:p\.?\s*)?{PAGE_REFERENCE.pattern})*)"
+)
+CHECK_NAMES = {
+    "citation": "出典",
+    "searched": "検索",
+    "no_search_error": "検索エラーなし",
+    "expected_lecture": "根拠の回",
+    "cited_pages_retrieved": "出典のページ",
+}
 
 # 答えを決めるもの（モデル・指示・参照データ・行動・物差し）と、run に記録する項目の対応
 CATEGORIES = {
@@ -156,13 +167,23 @@ def check_answer(answer: str, called: list[str], search_errors: list[str], expec
 
     retrieved は、検索で取得したページの (回, ページ) の集まり。例: {(2, 51), (2, 52)}
     """
-    cited = {int(n) for n in CITATION.findall(answer)}
-    # TODO(第8回 宿題・実装): 回答に書いたページが retrieved に含まれるかを確かめるルールを足そう
+    cited_ranges = [
+        (int(citation["lecture"]), int(first), int(last or first))
+        for citation in CITATION.finditer(answer)
+        for first, last in PAGE_REFERENCE.findall(citation["pages"])
+    ]
+    # 検索件数を超える範囲は、ページ番号を展開せずに不合格にする。
+    pages_retrieved = bool(cited_ranges) and all(
+        0 <= last - first < len(retrieved)
+        and all((lecture, page) in retrieved for page in range(first, last + 1))
+        for lecture, first, last in cited_ranges
+    )
     return {
-        "citation": bool(cited),
+        "citation": bool(cited_ranges),
         "searched": "search_materials" in called,
         "no_search_error": not search_errors,
-        "expected_lecture": expect_lecture in cited,
+        "expected_lecture": any(lecture == expect_lecture for lecture, _, _ in cited_ranges),
+        "cited_pages_retrieved": pages_retrieved,
     }
 
 
